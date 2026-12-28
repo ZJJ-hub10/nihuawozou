@@ -173,7 +173,7 @@ const msg=()=>(active()?{draw:`${PN[author()]}来画：从左边画到右边的�
   run:`${PN[runner()]}闯关　倒下 ${deaths} 次`}:{draw:'对方正在画，先看看等会儿要闯什么',test:'对方在试玩，学学怎么走',
   run:`对方正在闯你的关　倒下 ${deaths} 次`})[phase]||'';
 function setPhase(p,remote){
-  phase=p;armed=false;key.l=key.r=key.j=0;dead=0;cur=null;
+  phase=p;aim=null;armed=false;key.l=key.r=key.j=0;dead=0;cur=null;
   document.activeElement?.blur?.();
   document.body.classList.toggle('b',who()===1);
   $('tools').hidden=p!=='draw'||!active();$('play').hidden=p!=='test'&&p!=='run'||!active();$('redraw').hidden=p!=='test';
@@ -307,10 +307,56 @@ function frame(n){
   for(const b of bits){b.t-=dt;b.vy+=700*dt;b.x+=b.vx*dt;b.y+=b.vy*dt}bits=bits.filter(b=>b.t>0);
   sync(dt);hud();draw();requestAnimationFrame(frame);
 }
-/* ---------- 联机：行动的一方负责计算，把画面状态发给旁观的一方 ---------- */
-const PRE='nihuawozou-v1-';                       // 公共牵线服务器上的房间名前缀
-let peer=null,conn=null,lastSeen=0,acc2=0,aim=null,joinTimer=0;
-const send=m=>{if(online()&&conn?.open)conn.send(m)};
+/* ---------- 联机：行动的一方负责计算，把画面状态发给旁观的一方 ----------
+   两边都连到公共 MQTT 中转服务器（WebSocket），不需要互相打通网络。 */
+const HUBS=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+const TOPIC='nihuawozou/v2/';
+let links=[],link=null,myId='',peerId='',room='',queue=[],seqOut=0,seqIn=0,lastTx=0,lastSeen=0,acc2=0,aim=null,inkKey='',inkAt=0,timers=[];
+const rid=()=>Array.from(crypto.getRandomValues(new Uint8Array(9)),b=>b.toString(36).padStart(2,'0')).join('');
+
+// 最小的 MQTT 3.1.1 客户端：订阅一个主题、发布、心跳、断线自动重连
+function hub(url,sub,onData,onReady){
+  const te=new TextEncoder(),td=new TextDecoder();let ws,alive=true,beat,buf=new Uint8Array(0);
+  const L={ready:false,
+    pub(topic,o){if(!L.ready||ws.readyState!==1)return;const t=str(topic),b=te.encode(JSON.stringify(o));ws.send(pkt(0x30,t,b))},
+    close(){alive=false;L.ready=false;clearInterval(beat);try{ws.close()}catch{}}};
+  const str=x=>{const b=te.encode(x);return Uint8Array.of(b.length>>8,b.length&255,...b)};
+  const pkt=(type,...parts)=>{let n=parts.reduce((a,p)=>a+p.length,0);const h=[type];do{let d=n%128;n=n>>7;if(n)d|=128;h.push(d)}while(n);
+    const out=new Uint8Array(h.length+parts.reduce((a,p)=>a+p.length,0));out.set(h);let i=h.length;for(const p of parts){out.set(p,i);i+=p.length}return out};
+  const handle=(type,b)=>{
+    if(type===2){if(b[1])return ws.close();ws.send(pkt(0x82,Uint8Array.of(0,1),str(sub),Uint8Array.of(0)))}
+    else if(type===9){L.ready=true;onReady?.(L)}
+    else if(type===3){const n=b[0]*256+b[1];let o;try{o=JSON.parse(td.decode(b.subarray(2+n)))}catch{return}if(o&&typeof o==='object')onData(L,o)}
+  };
+  const open=()=>{if(!alive)return;buf=new Uint8Array(0);
+    try{ws=new WebSocket(url,['mqtt'])}catch{return}
+    ws.binaryType='arraybuffer';
+    ws.onopen=()=>{ws.send(pkt(0x10,str('MQTT'),Uint8Array.of(4,2,0,40),str('nhwz'+rid())));clearInterval(beat);beat=setInterval(()=>{if(ws.readyState===1)ws.send(Uint8Array.of(0xc0,0))},15000)};
+    ws.onmessage=e=>{const a=new Uint8Array(e.data),m=new Uint8Array(buf.length+a.length);m.set(buf);m.set(a,buf.length);buf=m;
+      for(;;){let n=0,k=1,sh=0,d;do{if(k>=buf.length)return;d=buf[k++];n+=(d&127)<<sh;sh+=7}while(d&128&&k<5);
+        if(n>300000)return ws.close();if(buf.length<k+n)return;
+        const type=buf[0]>>4,body=buf.slice(k,k+n);buf=buf.slice(k+n);handle(type,body)}};
+    ws.onclose=()=>{L.ready=false;clearInterval(beat);if(alive)setTimeout(open,1500)}};
+  open();return L;
+}
+// 换阶段、出结果这类关键消息带编号，对方确认前每秒重发；位置和笔画是整份快照，丢了也不要紧
+const KEY=new Set(['go','again','phase','result']);
+const raw=(m,n)=>link?.pub(TOPIC+room+(me===0?'/g':'/h'),{f:myId,to:peerId,n,m});
+const flush=()=>{if(queue.length){lastTx=Date.now();raw(queue[0].m,queue[0].n)}};
+const send=m=>{if(!online()||!link)return;if(KEY.has(m.t)){queue.push({n:++seqOut,m});if(queue.length===1)flush()}else raw(m)};
+function onPeer(L,d){
+  if(L!==link||d.f!==peerId||d.to!==myId)return;
+  lastSeen=Date.now();
+  if(d.a){if(queue[0]?.n===d.a){queue.shift();flush()}return}
+  if(d.n){L.pub(TOPIC+room+(me===0?'/g':'/h'),{f:myId,to:peerId,a:d.n});if(d.n!==seqIn+1)return;seqIn++}
+  receive(d.m);
+}
+setInterval(()=>{if(!online()||!link)return;
+  if(queue.length&&Date.now()-lastTx>1000)flush();
+  const gap=Date.now()-lastSeen;if(gap>75000)return lost();
+  if(Date.now()-inkAt>1000){inkAt=Date.now();send({t:'ping'})}
+  $('msg').textContent=gap>8000?'对方的网络断断续续，正在等对方回来':msg()},500);
+
 const pack=a=>a.map(s=>({c:s.c,p:s.p.map(q=>[Math.round(q[0]),Math.round(q[1])])}));
 // 对方发来的东西一律当作不可信数据：只收数字，并限制范围和数量
 const num=(v,a,b)=>Number.isFinite(v)?Math.min(b,Math.max(a,v)):a;
@@ -318,15 +364,16 @@ const unpack=a=>(Array.isArray(a)?a:[]).slice(0,400).filter(s=>s&&[1,2,3].includ
   .map(s=>({c:s.c,len:0,p:s.p.slice(0,800).map(q=>[num(q?.[0],L,R),num(q?.[1],0,H)])}));
 function sync(dt){
   if(!online())return;
-  if(!active()){if(aim&&pl){const far=Math.hypot(aim.x-pl.x,aim.y-pl.y)>90,k=far?1:Math.min(1,dt*22);pl.x+=(aim.x-pl.x)*k;pl.y+=(aim.y-pl.y)*k}return}
-  acc2+=dt;if(acc2<(phase==='draw'?.1:.033))return;acc2=0;
-  if(phase==='draw')send({t:'ink',clock,s:pack(cur?[...strokes,cur]:strokes)});
+  if(!active()){if(aim&&pl){const far=Math.hypot(aim.x-pl.x,aim.y-pl.y)>90,k=far?1:Math.min(1,dt*14);pl.x+=(aim.x-pl.x)*k;pl.y+=(aim.y-pl.y)*k}return}
+  acc2+=dt;if(acc2<(phase==='draw'?.2:.066))return;acc2=0;
+  if(phase==='draw'){ // 笔画没变就只报时间，省流量
+    const k=strokes.length+':'+(cur?cur.p.length:0)+':'+(strokes.at(-1)?.p.length||0);send(k===inkKey?{t:'ink',clock}:{t:'ink',clock,s:pack(cur?[...strokes,cur]:strokes)});inkKey=k}
   else if(playing())send({t:'pos',x:pl.x,y:pl.y,vx:pl.vx,f:pl.face,on:pl.on,sq:pl.sq,clock,runTime,deaths,dead:dead>0});
 }
 function receive(m){
-  lastSeen=Date.now();if(!m||typeof m!=='object')return;
+  if(!m||typeof m!=='object')return;
   const theirs=online()&&!active();
-  if(m.t==='full')return lobby('这个房间已经有两个人了。');
+  if(m.t==='bye')return lost();
   if(m.t==='go'&&me===1&&phase==='title')return again();
   if(m.t==='again'&&(phase==='end'||phase==='result'&&turn===3))return again();
   if(m.t==='phase'&&['draw','test','handoff','run'].includes(m.p)){
@@ -340,7 +387,7 @@ function receive(m){
     $('card').hidden=true;return setPhase(m.p,true);
   }
   if(!theirs)return;
-  if(m.t==='ink'&&phase==='draw'){strokes=unpack(m.s);clock=num(m.clock,0,60);build()}
+  if(m.t==='ink'&&phase==='draw'){clock=num(m.clock,0,60);if(m.s){strokes=unpack(m.s);build()}}
   if(m.t==='pos'&&(phase==='test'||phase==='run')){
     aim={x:num(m.x,0,W),y:num(m.y,-H*3,H+60)};pl.vx=num(m.vx,-900,900);pl.face=m.f===-1?-1:1;pl.on=m.on===true;pl.sq=num(m.sq,-.5,.5);
     clock=num(m.clock,0,60);runTime=num(m.runTime,0,TRUN);const d=num(m.deaths,0,999)|0;
@@ -349,50 +396,54 @@ function receive(m){
   }
   if(m.t==='result'&&phase==='run'){deaths=num(m.deaths,0,999)|0;runTime=num(m.runTime,0,TRUN);dead=0;result(m.ok===true,true)}
 }
-function hook(c){conn=c;lastSeen=Date.now();c.on('data',receive);c.on('close',()=>{if(conn===c)lost()});c.on('error',()=>{if(conn===c)lost()})}
 function lost(){if(!online())return;hangup();phase='title';$('msg').textContent='';$('tools').hidden=$('play').hidden=true;
-  card('<h2>对方断开了</h2><p>可能是关了页面，或者网络断了。</p>','回到大厅',()=>lobby())}
-function hangup(){clearTimeout(joinTimer);const c=conn,p=peer;conn=peer=null;me=null;try{c?.close()}catch{}try{p?.destroy()}catch{}}
-setInterval(()=>{if(!online()||!conn)return;send({t:'ping'});if(Date.now()-lastSeen>12000)lost()},2000);
-addEventListener('pagehide',()=>hangup());
+  card('<h2>对方断开了</h2><p>可能是关了页面，或者网络断得太久。</p>','回到大厅',()=>lobby())}
+function hangup(bye){
+  if(bye&&link)raw({t:'bye'});
+  for(const t of timers)clearInterval(t);timers=[];const all=links;links=[];link=null;me=null;peerId='';queue=[];seqOut=seqIn=0;inkKey='';
+  setTimeout(()=>all.forEach(l=>l.close()),bye?150:0)}
+addEventListener('pagehide',()=>{if(link)raw({t:'bye'})});
+const busy=(t,p='')=>{$('card').innerHTML=`<div><h2>${t}</h2><p id="tip">${p}</p><button id="cancel">取消</button></div>`;$('card').hidden=false;$('cancel').onclick=()=>lobby()};
+const later=(ms,fn)=>{const t=setTimeout(fn,ms);timers.push(t);return t};
+const NOHUB='连不上中转服务器。检查网络，或者关掉 VPN 再试一次。';
+function pair(L,id,role){link=L;peerId=id;me=role;phase='title';lastSeen=Date.now();for(const l of links)if(l!==L)l.close();links=[L];for(const t of timers)clearInterval(t);timers=[]}
 
-const LIB=['https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js','https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js'];
-async function lib(){for(const u of LIB){if(self.Peer)return true;await new Promise(done=>{const e=document.createElement('script');e.src=u;e.onload=e.onerror=done;document.head.append(e)})}return !!self.Peer}
-const WHY={'peer-unavailable':'没有这个房间。检查一下房间号，或者让对方重新创建。','browser-incompatible':'这个浏览器不支持联机，换 Chrome、Edge 或 Safari 试试。'};
-const oops=e=>lobby(WHY[e?.type]||'连不上联机服务器，检查网络后再试一次。');
-const busy=t=>{$('card').innerHTML=`<div><h2>${t}</h2><button id="cancel">取消</button></div>`;$('card').hidden=false;$('cancel').onclick=()=>lobby()};
-
-async function host(tries=0){
-  busy('正在开房间');if(!await lib())return oops();
-  if(!$('cancel'))return;                         // 等待时点了取消
-  const code=String(100000+crypto.getRandomValues(new Uint32Array(1))[0]%900000),p=peer=new Peer(PRE+code);
-  p.on('open',()=>{if(peer!==p)return;
-    const link=location.href.split('#')[0]+'#'+code;
+function host(){
+  hangup();myId=rid();room=String(100000+crypto.getRandomValues(new Uint32Array(1))[0]%900000);const code=room;
+  busy('正在开房间');
+  const shown=()=>{if($('code')||me!==null||room!==code)return;
+    const url=location.href.split('#')[0]+'#'+code;
     $('card').innerHTML=`<div><p>把房间号告诉对方</p><div id="code">${code}</div><p id="tip">对方进来就自动开始，别关这个页面。</p><div class="row"><button class="go" id="copy">复制邀请链接</button><button id="cancel">取消</button></div></div>`;
     $('cancel').onclick=()=>lobby();
     $('copy').onclick=()=>{const ok=()=>$('tip').textContent='已复制，发给对方就行。',no=()=>$('tip').textContent='复制不了，直接把房间号发给对方吧。';
-      navigator.clipboard?navigator.clipboard.writeText(link).then(ok,no):no()}});
-  p.on('connection',c=>c.on('open',()=>{
-    if(peer!==p||conn){c.send({t:'full'});setTimeout(()=>c.close(),500);return}
-    hook(c);me=0;phase='title';send({t:'go'});again()}));
-  p.on('error',e=>{if(peer!==p)return;if(e.type==='unavailable-id'&&tries<4){peer=null;p.destroy();return host(tries+1)}
-    if(!conn)oops(e)});                           // 已经连上后，牵线服务器断开不影响游戏
+      navigator.clipboard?navigator.clipboard.writeText(url).then(ok,no):no()}};
+  const data=(L,d)=>{
+    if(d.t==='join'&&typeof d.f==='string'&&d.f.length<40){
+      const back=t=>L.pub(TOPIC+code+'/g',{f:myId,to:d.f,t});
+      if(!link){pair(L,d.f,0);back('welcome');send({t:'go'});again()}
+      else if(d.f===peerId){if(L===link)back('welcome')}else back('full');
+    }else onPeer(L,d)};
+  links=HUBS.map(u=>hub(u,TOPIC+code+'/h',data,shown));
+  later(15000,()=>{if(!$('code'))lobby(NOHUB)});
 }
-async function join(code){
+function join(code){
   if(!/^\d{6}$/.test(code))return lobby('房间号是 6 位数字。');
-  busy('正在进入房间');if(!await lib())return oops();
-  if(!$('cancel'))return;
-  const p=peer=new Peer();
-  joinTimer=setTimeout(()=>{if(peer===p&&!conn)lobby('连不上对方。两边换个网络试试，比如都用手机流量。')},20000);
-  p.on('open',()=>{if(peer!==p)return;const c=p.connect(PRE+code,{reliable:true,serialization:'json'});
-    c.on('open',()=>{if(peer!==p)return;clearTimeout(joinTimer);me=1;phase='title';hook(c)})});
-  p.on('error',e=>{if(peer===p&&!conn)oops(e)});
+  hangup();myId=rid();room=code;busy('正在进入房间');
+  const data=(L,d)=>{
+    if(d.to!==myId)return;
+    if(!link&&d.t==='full')return lobby('这个房间已经有两个人了。');
+    if(d.t==='welcome'){if(!link&&typeof d.f==='string')pair(L,d.f,1);return}
+    onPeer(L,d)};
+  links=HUBS.map(u=>hub(u,TOPIC+code+'/g',data));
+  timers.push(setInterval(()=>links.forEach(l=>l.pub(TOPIC+code+'/h',{f:myId,t:'join'})),700));
+  later(9000,()=>{if(links.some(l=>l.ready))$('tip').textContent='还没找到房主。确认房间号没错，并让房主把游戏页面切到前台。';else lobby(NOHUB)});
+  later(60000,()=>lobby('没有找到这个房间。让对方重新创建一个。'));
 }
 
 /* ---------- 大厅：背景放一张示例关卡 ---------- */
 const curve=(c,x0,x1,f)=>({c,len:0,p:Array.from({length:40},(_,i)=>{const x=x0+(x1-x0)*i/39;return[x,f(x)]})});
 function lobby(err=''){
-  hangup();phase='title';turn=0;score=[0,0];fixed=false;cur=null;dead=0;deaths=0;ghost=[];aim=null;
+  hangup(true);phase='title';turn=0;score=[0,0];fixed=false;cur=null;dead=0;deaths=0;ghost=[];aim=null;
   $('tools').hidden=$('play').hidden=true;$('msg').textContent='';document.body.classList.remove('b');cv.className='';
   strokes=[curve(1,155,330,x=>405+Math.sin(x/24)*16),curve(1,410,600,x=>390-Math.sin((x-410)/60.5)*70),curve(2,480,530,()=>306),curve(3,640,690,()=>470),curve(1,730,805,()=>390)];
   spawn();build();hud();
