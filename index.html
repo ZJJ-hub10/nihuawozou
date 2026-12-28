@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>你画我走</title>
+<meta name="description" content="你画我走：两人联机，一人画关卡，另一人来闯。">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&display=swap">
+<style>
+:root{color-scheme:light;--ink:#1c1a24;--paper:#fffef8;--a:#ff6fa8;--b:#19b5a5}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--a);color:var(--ink);font:16px/1.5 "PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;transition:background .3s;display:flex;flex-direction:column;align-items:center;gap:10px;padding:12px 16px 16px;user-select:none;-webkit-user-select:none;overflow-x:clip}
+body.b{background:var(--b)}
+h1,h2,#clock{font-family:"ZCOOL KuaiLe","PingFang SC","Microsoft YaHei",sans-serif;font-weight:400;line-height:1.05;margin:0}
+header,#stage,footer{width:min(100%,calc((100dvh - 210px)*16/9));min-width:min(100%,320px)}
+header{display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap}
+h1{font-size:34px}
+#score{display:flex;gap:8px;margin-left:auto}
+#score span{background:var(--paper);border-radius:99px;padding:4px 14px;font-weight:700;border:3px solid var(--paper);white-space:nowrap}
+#score .on{border-color:var(--ink)}
+#info{flex-basis:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;font-weight:600}
+#clock{font-size:32px;font-variant-numeric:tabular-nums}
+#stage{position:relative;aspect-ratio:16/9;flex:none}
+canvas{display:block;width:100%;height:100%;background:var(--paper);border-radius:10px;box-shadow:0 6px 0 #0003;touch-action:none}
+canvas.draw{cursor:crosshair}
+#card{position:absolute;inset:0;display:grid;place-items:center;background:#1c1a2466;border-radius:10px;padding:8px;z-index:2}
+#card[hidden]{display:none}
+#card>div{background:var(--paper);border-radius:16px;padding:20px 26px;max-width:470px;max-height:100%;overflow:auto;text-align:center;box-shadow:0 6px 0 #0004}
+#card h2{font-size:clamp(26px,5vw,42px);margin-bottom:8px}
+#card p{margin:0 0 10px}
+button{font:inherit;font-weight:700;min-height:44px;padding:8px 18px;border:0;border-radius:12px;background:var(--paper);color:var(--ink);cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+input{font:inherit;font-size:22px;font-weight:700;width:8.5em;min-height:48px;text-align:center;letter-spacing:.12em;border:3px solid var(--ink);border-radius:12px;background:#fff;color:var(--ink);user-select:text;-webkit-user-select:text}
+.row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-bottom:12px}
+#code{font-size:46px;font-weight:700;letter-spacing:.12em;line-height:1.2;user-select:all;-webkit-user-select:all}
+#err{color:#c01810;font-weight:600}#err:empty{display:none}
+button.go{background:var(--ink);color:#fff}
+footer{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch}
+footer[hidden]{display:none}
+.pen{flex:1 1 92px;display:grid;gap:4px;text-align:left;padding:8px 12px;border:3px solid transparent}
+.pen.on{border-color:var(--ink)}
+.pen i{display:block;height:8px;border-radius:9px;background:#ddd8cc;overflow:hidden}
+.pen i b{display:block;height:100%}
+#pad{display:none}
+#pad button{flex:1;font-size:24px;min-height:64px;touch-action:none}
+#hint{flex:1;align-self:center;font-size:15px}
+@media(hover:none),(max-width:640px){#pad{display:flex;gap:8px;flex-basis:100%}#hint{display:none}#card>div{padding:12px 16px;font-size:14px;line-height:1.4}#card p{margin-bottom:6px}}
+@media(max-width:560px){#card{position:fixed;border-radius:0;padding:16px}#card>div{padding:22px;font-size:16px}}
+@media(prefers-reduced-motion:reduce){body{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>你画我走</h1>
+  <div id="score"><span id="sa"></span><span id="sb"></span></div>
+  <div id="info"><span id="msg" aria-live="polite"></span><span id="clock"></span></div>
+</header>
+<div id="stage"><canvas id="cv"></canvas><div id="card" hidden></div></div>
+<footer id="tools" hidden>
+  <button class="pen" data-c="1">地面<i><b style="background:#1c1a24"></b></i></button>
+  <button class="pen" data-c="2">尖刺<i><b style="background:#e5281e"></b></i></button>
+  <button class="pen" data-c="3">弹簧<i><b style="background:#2464e8"></b></i></button>
+  <button id="undo">撤销</button><button id="wipe">清空</button><button id="test" class="go">试玩</button>
+</footer>
+<footer id="play" hidden>
+  <span id="hint">← → 移动，空格或 ↑ 跳</span>
+  <button id="redraw">回去改</button><button id="retry">从起点重来</button>
+  <div id="pad"><button data-k="l" aria-label="向左">←</button><button data-k="r" aria-label="向右">→</button><button data-k="j">跳</button></div>
+</footer>
+<script>
+{
+const $=i=>document.getElementById(i);
+const W=960,H=540,C=5,GW=W/C,GH=H/C;             // 碰撞网格 5px 一格
+const SX=50,SY=400,L=150,R=810;                   // 起点，以及可以画的横向范围
+const INK=[0,1500,240,160], TDRAW=30,TTEST=30,TRUN=45;
+const COL=['','#1c1a24','#e5281e','#2464e8'], PC=['#ff6fa8','#19b5a5'], PN=['小粉','小青'];
+const GOALS=[400,300,230,345];                    // 每回合终点平台的高度
+const RUN=215,GRAV=1500,JUMP=575,SPRING=880,PW=22,PH=30;
+
+const cv=$('cv'),g=cv.getContext('2d'),layer=document.createElement('canvas');
+layer.width=W*2;layer.height=H*2;const lg=layer.getContext('2d');
+const grid=new Uint8Array(GW*GH);                 // 0 空 1 地面 2 尖刺 3 弹簧
+let phase='title',turn=0,score=[0,0],strokes=[],cur=null,pen=1,fixed=false;
+let clock=0,armed=false,testLeft=TTEST,deaths=0,runTime=0,rec=[],ghost=[],pl,dead=0,bits=[],now=0;
+const key={l:0,r:0,j:0};let buf=0;
+const author=()=>turn%2, runner=()=>1-author(), who=()=>phase==='run'||phase==='handoff'?runner():author();
+const goalY=()=>GOALS[turn%GOALS.length];
+let me=null;                                      // null 同一台设备；0 房主（小粉）；1 客人（小青）
+const online=()=>me!==null, active=()=>!online()||who()===me;
+
+/* ---------- 声音 ---------- */
+let ac;
+const beep=(f,to,d=.12,type='square')=>{try{ac??=new AudioContext();const o=ac.createOscillator(),v=ac.createGain(),t=ac.currentTime;
+  o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(to,t+d);v.gain.setValueAtTime(.05,t);v.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(v).connect(ac.destination);o.start();o.stop(t+d)}catch{}};
+
+/* ---------- 关卡：笔画转碰撞网格 ---------- */
+const rect=(x,y,w,h,v)=>{for(let j=Math.max(0,y/C|0);j<Math.min(GH,(y+h)/C);j++)for(let i=Math.max(0,x/C|0);i<Math.min(GW,(x+w)/C);i++)grid[j*GW+i]=v};
+function dot(x,y,r,v){for(let j=Math.floor((y-r)/C);j<=(y+r)/C;j++)for(let i=Math.floor((x-r)/C);i<=(x+r)/C;i++){
+  if(i<0||j<0||i>=GW||j>=GH)continue;if(Math.hypot((i+.5)*C-x,(j+.5)*C-y)<=r)grid[j*GW+i]=v}}
+const walk=(p,step,fn)=>{ // 沿笔画每隔 step 走一步
+  fn(p[0][0],p[0][1],0);let left=step;
+  for(let i=1;i<p.length;i++){const [x0,y0]=p[i-1],[x1,y1]=p[i],d=Math.hypot(x1-x0,y1-y0),a=Math.atan2(y1-y0,x1-x0);let s=left;
+    for(;s<=d;s+=step)fn(x0+(x1-x0)*s/d,y0+(y1-y0)*s/d,a);left=s-d}};
+const bridgeY=x=>SY+(goalY()-SY)*Math.min(1,Math.max(0,(x-130)/700));
+function build(){
+  grid.fill(0);const all=cur?[...strokes,cur]:strokes;
+  for(const s of all)walk(s.p,3,(x,y)=>dot(x,y,7,s.c));
+  if(fixed)for(let x=130;x<830;x+=C){const y=bridgeY(x);rect(x,y-70,C,70,0);rect(x,y,C,14,1)}
+  rect(0,SY,130,H-SY,1);rect(830,goalY(),130,H-goalY(),1);
+  paint(all);
+}
+function paint(all){
+  lg.setTransform(2,0,0,2,0,0);lg.clearRect(0,0,W,H);lg.lineCap=lg.lineJoin='round';
+  for(const s of all){
+    const path=()=>{lg.beginPath();lg.moveTo(...s.p[0]);for(const q of s.p)lg.lineTo(...q);if(s.p.length<2)lg.lineTo(s.p[0][0]+.1,s.p[0][1])};
+    path();lg.strokeStyle=COL[s.c];lg.lineWidth=s.c===2?8:14;lg.stroke();
+    if(s.c===1){path();lg.strokeStyle='#6a6578';lg.lineWidth=2;lg.setLineDash([9,7]);lg.stroke();lg.setLineDash([])}
+    if(s.c===2){lg.fillStyle=COL[2];walk(s.p,11,(x,y,a)=>{for(const f of[1,-1]){lg.save();lg.translate(x,y);lg.rotate(a);lg.beginPath();lg.moveTo(-5,0);lg.lineTo(0,-10*f);lg.lineTo(5,0);lg.fill();lg.restore()}})}
+    if(s.c===3){lg.strokeStyle='#bcd4ff';lg.lineWidth=2.5;walk(s.p,8,(x,y,a)=>{lg.save();lg.translate(x,y);lg.rotate(a);lg.beginPath();lg.moveTo(-2,-5);lg.lineTo(2,5);lg.stroke();lg.restore()})}
+  }
+  if(fixed){ // 系统修路：擦掉挡路的，再铺一座桥
+    const y0=bridgeY(130),y1=bridgeY(830);
+    lg.globalCompositeOperation='destination-out';lg.beginPath();lg.moveTo(130,y0-70);lg.lineTo(830,y1-70);lg.lineTo(830,y1);lg.lineTo(130,y0);lg.fill();
+    lg.globalCompositeOperation='source-over';lg.beginPath();lg.moveTo(130,y0);lg.lineTo(830,y1);lg.lineTo(830,y1+14);lg.lineTo(130,y0+14);lg.fillStyle='#ffc62e';lg.fill();lg.strokeStyle=COL[1];lg.lineWidth=2.5;lg.stroke();
+  }
+}
+const used=c=>[...strokes,...(cur?[cur]:[])].reduce((n,s)=>n+(s.c===c?s.len:0),0);
+
+/* ---------- 物理 ---------- */
+const hit=(x,y,w,h,test)=>{for(let j=Math.floor(y/C);j*C<y+h;j++){if(j<0||j>=GH)continue;for(let i=Math.max(0,Math.floor(x/C));i*C<x+w&&i<GW;i++)if(test(grid[j*GW+i]))return true}return false};
+const solid=(x,y)=>hit(x,y,PW,PH,v=>v===1||v===3);
+const spawn=()=>{pl={x:SX,y:SY-PH,vx:0,vy:0,on:true,coy:0,face:1,sq:0};rec=[];buf=0};
+function step(dt){
+  const p=pl,dir=key.r-key.l;
+  p.vx+=(dir*RUN-p.vx)*Math.min(1,dt*(p.on?18:10));if(dir)p.face=dir;
+  buf-=dt;p.coy=p.on?.1:p.coy-dt;p.sq*=1-Math.min(1,dt*9);
+  if(buf>0&&p.coy>0){p.vy=-JUMP;p.on=false;p.coy=0;buf=0;p.sq=-.25;p.short=true;beep(320,560,.1)}
+  if(p.short&&!key.j&&p.vy<-230)p.vy=-230;        // 松手就跳得矮
+  if(p.vy>=0)p.short=false;
+  p.vy=Math.min(760,p.vy+GRAV*dt);
+  // 横移：撞到小台阶就迈上去，手绘的线不平也能走
+  const nx=Math.min(W-PW,Math.max(0,p.x+p.vx*dt));
+  if(!solid(nx,p.y))p.x=nx;
+  else{let k=1;while(k<=14&&solid(nx,p.y-k))k++; // 14 = 一笔的厚度
+    if(p.on&&k<=14&&!solid(p.x,p.y-k)){p.x=nx;p.y-=k}else p.vx=0}
+  const was=p.on;p.on=false;
+  let left=p.vy*dt;
+  while(left){const s=Math.sign(left)*Math.min(1,Math.abs(left));
+    if(solid(p.x,p.y+s)){if(s>0){p.on=true;if(!was&&p.vy>250)p.sq=.3}p.vy=0;break}
+    p.y+=s;left-=s}
+  if(was&&!p.on&&p.vy>=0){for(let k=1;k<=7;k++)if(solid(p.x,p.y+k)){p.y+=k-1;p.on=true;p.vy=0;break}} // 下坡贴地
+  if(p.on&&hit(p.x+3,p.y+PH,PW-6,3,v=>v===3)){p.vy=-SPRING;p.on=false;p.coy=0;p.short=false;p.sq=-.4;beep(200,900,.2,'triangle')}
+  if(p.y>H+30||hit(p.x+4,p.y+4,PW-8,PH-3,v=>v===2))return die();
+  if(p.x+PW>888&&p.x<912&&p.y+PH>goalY()-70)goal();
+}
+function burst(x,y,cols){for(let i=0;i<26;i++){const a=Math.random()*6.3,v=60+Math.random()*260;bits.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-120,t:.8,c:cols[i%cols.length]})}}
+function die(){deaths++;dead=.55;beep(260,60,.25,'sawtooth');burst(pl.x+11,Math.min(H-10,pl.y+15),[PC[who()],'#1c1a24']);$('msg').textContent=msg()}
+function goal(){
+  burst(900,goalY()-50,['#ffc62e','#ff6fa8','#19b5a5','#2464e8']);beep(520,1040,.3,'triangle');
+  if(phase==='test'){ghost=rec;setPhase('handoff')}else result(true);
+}
+
+/* ---------- 流程 ---------- */
+let cardAt=0;
+function card(html,label,fn){ // 不给 label 就是等待对方，没有按钮
+  $('card').innerHTML=`<div>${html}${label?`<button class="go" id="ok">${label}</button>`:''}</div>`;$('card').hidden=false;cardAt=performance.now();if(!label)return;
+  $('ok').onclick=()=>{if(performance.now()-cardAt<500)return;$('card').hidden=true;fn()}; // 防止手还按着就跳过
+}
+const msg=()=>(active()?{draw:`${PN[author()]}来画：从左边画到右边的旗子`,test:`${PN[author()]}试玩：自己先过，才能交出去`,
+  run:`${PN[runner()]}闯关　倒下 ${deaths} 次`}:{draw:'对方正在画，先看看等会儿要闯什么',test:'对方在试玩，学学怎么走',
+  run:`对方正在闯你的关　倒下 ${deaths} 次`})[phase]||'';
+function setPhase(p,remote){
+  phase=p;armed=false;key.l=key.r=key.j=0;dead=0;cur=null;
+  document.activeElement?.blur?.();
+  document.body.classList.toggle('b',who()===1);
+  $('tools').hidden=p!=='draw'||!active();$('play').hidden=p!=='test'&&p!=='run'||!active();$('redraw').hidden=p!=='test';
+  cv.className=p==='draw'&&active()?'draw':'';build();
+  if(!remote)send({t:'phase',p,turn,fixed,clock,testLeft,strokes:pack(strokes),ghost:p==='handoff'?ghost.map(q=>[q[0]|0,q[1]|0,q[2]]):[]});
+  if(p==='draw')spawn();
+  if(p==='test'){deaths=0;clock=testLeft;spawn()}
+  if(p==='run'){deaths=0;clock=TRUN;runTime=0;spawn()}
+  if(p==='handoff'){
+    spawn();
+    const wait=!active();
+    card(fixed?`<h2>系统修了条路</h2><p>${PN[author()]}没能在 ${TTEST} 秒内通过自己的关卡，所以尖刺被擦掉，还铺了座桥。这一关画的人不得分。</p><p>${pass(wait)}</p>`
+      :`<h2>这关能过！</h2><p>${PN[author()]}证明了它有解。${pass(wait)}，限时 ${TRUN} 秒。</p>`,wait?'':online()?'开始闯关':`${PN[runner()]}准备好了`,()=>setPhase('run'));
+  }
+  $('msg').textContent=msg();hud();tools();
+}
+const pass=w=>w?'等对方准备好':online()?'轮到你来闯':`把设备交给<b>${PN[runner()]}</b>`;
+function newTurn(remote){strokes=[];fixed=false;ghost=[];testLeft=TTEST;pen=1;clock=TDRAW;
+  setPhase('draw',remote===true)}
+function result(ok,remote){
+  if(!remote)send({t:'result',ok,deaths,runTime});
+  const a=author(),r=runner(),t=runTime;
+  const ap=!ok||fixed?0:deaths===0?1:deaths===1?2:deaths<=4?3:2, rp=!ok?0:t<=10?3:t<=20?2:1;
+  score[a]+=ap;score[r]+=rp;phase='result';$('play').hidden=true;$('msg').textContent='';hud();
+  const why=!ok?'关卡没人过，画的人拿不到分':fixed?'路是系统修的，不得分':deaths===0?'一次就过，太简单了':deaths<=4&&deaths>1?'难，但能过，满分关卡':deaths===1?'差一点就满分':'有点太难了';
+  card(`<h2>${ok?'到了！':'时间到'}</h2><p>${ok?`用了 ${t.toFixed(1)} 秒，`:''}倒下 ${deaths} 次</p><p><b>${PN[r]}</b>闯关 +${rp}　<b>${PN[a]}</b>画图 +${ap}</p><p>${why}。</p>`,
+    turn>2?'看最终结果':!online()?`换${PN[r]}来画`:r===me?'换我来画':'',()=>{turn++;turn<4?newTurn():finish()});
+  if(online()&&turn<3&&r!==me)$('card').firstChild.insertAdjacentHTML('beforeend','<p>等对方开始画下一关</p>');
+}
+function finish(){
+  phase='end';const [a,b]=score;
+  card(`<h2>${a===b?'平手！':PN[a>b?0:1]+'赢了！'}</h2><p>小粉 ${a} 分，小青 ${b} 分</p>`,'再来一局',()=>{send({t:'again'});again()});
+}
+function again(){score=[0,0];turn=0;$('card').hidden=true;newTurn(true)}
+function hud(){
+  for(const i of[0,1]){const e=$(i?'sb':'sa');e.textContent=`${PN[i]}${me===i?'（你）':''} ${score[i]}`;e.className=who()===i&&/draw|test|run/.test(phase)?'on':''}
+  const on=/draw|test|run/.test(phase);$('clock').textContent=on?Math.ceil(clock):'';
+}
+function tools(){
+  document.querySelectorAll('.pen').forEach(b=>{const c=+b.dataset.c;b.classList.toggle('on',c===pen);b.setAttribute('aria-pressed',c===pen);
+    b.querySelector('b').style.width=Math.max(0,100-used(c)/INK[c]*100)+'%'});
+  $('undo').disabled=$('wipe').disabled=!strokes.length;
+}
+
+/* ---------- 输入 ---------- */
+const at=e=>{const r=cv.getBoundingClientRect();return[(e.clientX-r.left)/r.width*W,Math.min(H-8,Math.max(8,(e.clientY-r.top)/r.height*H))]};
+let down=false;
+function ink(e){
+  const [x,y]=at(e);
+  if(x<L||x>R){endStroke();return}
+  const left=INK[pen]-used(pen);
+  if(!cur){if(left<10)return;cur={c:pen,p:[[x,y]],len:10};armed=true}
+  else{const q=cur.p.at(-1);let d=Math.hypot(x-q[0],y-q[1]);if(d<4)return;
+    if(d>left){cur.p.push([q[0]+(x-q[0])*left/d,q[1]+(y-q[1])*left/d]);cur.len+=left;endStroke();down=false;return}
+    cur.p.push([x,y]);cur.len+=d}
+  build();tools();
+}
+function endStroke(){if(cur){strokes.push(cur);cur=null;build();tools()}}
+cv.addEventListener('pointerdown',e=>{if(phase!=='draw'||!active()||e.button)return;e.preventDefault();down=true;try{cv.setPointerCapture(e.pointerId)}catch{}ink(e)});
+cv.addEventListener('pointermove',e=>{if(!down||phase!=='draw')return;for(const q of e.getCoalescedEvents?.().length?e.getCoalescedEvents():[e])if(down)ink(q)});
+for(const n of['pointerup','pointercancel'])cv.addEventListener(n,()=>{down=false;endStroke()});
+$('tools').addEventListener('click',e=>{const b=e.target.closest('.pen');if(b){pen=+b.dataset.c;tools()}});
+$('undo').onclick=()=>{strokes.pop();build();tools()};
+$('wipe').onclick=()=>{strokes=[];build();tools()};
+$('test').onclick=()=>setPhase('test');
+$('redraw').onclick=()=>{testLeft=clock;clock=12;setPhase('draw')};  // 试玩时间不重置，每次回去只多 12 秒
+$('retry').onclick=()=>{if(!dead)die();$('retry').blur()};
+const press=(k,v)=>{if(v&&!key[k]&&k==='j')buf=.12;key[k]=v;if(v)armed=true};
+const KEYS={ArrowLeft:'l',KeyA:'l',ArrowRight:'r',KeyD:'r',ArrowUp:'j',KeyW:'j',Space:'j'};
+const playing=()=>(phase==='test'||phase==='run')&&active();
+addEventListener('keydown',e=>{
+  if(phase==='draw'&&active()&&(e.ctrlKey||e.metaKey)&&e.code==='KeyZ'){e.preventDefault();$('undo').click();return}
+  const k=KEYS[e.code];if(!k||!playing()||e.ctrlKey||e.metaKey)return;e.preventDefault();if(!e.repeat)press(k,1)});
+addEventListener('keyup',e=>{const k=KEYS[e.code];if(k)press(k,0)});
+addEventListener('blur',()=>{key.l=key.r=key.j=0});
+document.querySelectorAll('#pad button').forEach(b=>{const k=b.dataset.k;
+  b.addEventListener('pointerdown',e=>{e.preventDefault();press(k,1)});
+  for(const n of['pointerup','pointercancel','pointerleave'])b.addEventListener(n,()=>press(k,0));
+  b.addEventListener('contextmenu',e=>e.preventDefault())});
+
+/* ---------- 画面 ---------- */
+function block(x,y,w,label){
+  g.fillStyle='#e9e3d2';g.fillRect(x,y,w,H-y);g.strokeStyle='#1c1a24';g.lineWidth=4;g.beginPath();
+  if(x)g.moveTo(x,H);else g.moveTo(w,H);g.lineTo(x?x:w,y);g.lineTo(x?W:0,y);g.stroke();
+  g.lineWidth=2;g.globalAlpha=.25;g.beginPath();for(let i=y+22;i<H+w;i+=22){g.moveTo(x,i);g.lineTo(x+w,i-w)}g.save();g.beginPath();g.rect(x,y,w,H-y);g.clip();
+  g.beginPath();for(let i=y+22;i<H+w;i+=22){g.moveTo(x,i);g.lineTo(x+w,i-w)}g.stroke();g.restore();g.globalAlpha=1;
+  g.fillStyle='#1c1a24';g.font='600 18px "Microsoft YaHei",sans-serif';g.textAlign='center';g.fillText(label,x+w/2,Math.min(H-14,y+34));
+}
+function guy(x,y,c,o={}){
+  const sq=o.sq||0,run=o.on&&Math.abs(o.vx||0)>30?Math.sin(now*22)*5:0;
+  g.save();g.translate(x+PW/2,y+PH);g.scale(1+sq,1-sq);g.strokeStyle='#1c1a24';g.lineWidth=3;g.lineCap='round';
+  g.beginPath();g.moveTo(-5,-7);g.lineTo(-5+run,-1);g.moveTo(5,-7);g.lineTo(5-run,-1);g.stroke();
+  g.fillStyle=c;g.beginPath();g.roundRect(-13,-33,26,27,[13,13,9,9]);g.fill();g.stroke();
+  const f=(o.face||1)*3;g.fillStyle='#fff';g.beginPath();g.arc(-4+f,-21,5,0,7);g.arc(6+f,-21,5,0,7);g.fill();
+  g.fillStyle='#1c1a24';g.beginPath();g.arc(-3+f*1.5,-21,2.3,0,7);g.arc(7+f*1.5,-21,2.3,0,7);g.fill();g.restore();
+}
+function draw(){
+  const w=Math.round(cv.clientWidth*Math.min(2,devicePixelRatio||1)),h=Math.round(w*9/16);
+  if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+  g.setTransform(w/W,0,0,w/W,0,0);g.clearRect(0,0,W,H);
+  g.strokeStyle='#d5e6f2';g.lineWidth=1;g.beginPath();for(let i=30;i<W;i+=30){g.moveTo(i,0);g.lineTo(i,H)}for(let i=30;i<H;i+=30){g.moveTo(0,i);g.lineTo(W,i)}g.stroke();
+  const gy=goalY();block(0,SY,130,'起点');block(830,gy,130,'终点');
+  g.lineWidth=4;g.strokeStyle='#1c1a24';g.beginPath();g.moveTo(900,gy);g.lineTo(900,gy-72);g.stroke();
+  const f=Math.sin(now*4)*4;g.fillStyle='#ffc62e';g.beginPath();g.moveTo(900,gy-72);g.quadraticCurveTo(922,gy-78+f,944,gy-60+f);g.quadraticCurveTo(920,gy-48-f/2,900,gy-42);g.closePath();g.fill();g.lineWidth=3;g.stroke();
+  if(phase==='draw'){
+    g.strokeStyle='#8f8a9c';g.setLineDash([8,8]);g.lineWidth=2;g.beginPath();g.moveTo(L-8,0);g.lineTo(L-8,H);g.moveTo(R+8,0);g.lineTo(R+8,H);g.stroke();g.setLineDash([]);
+    if(!strokes.length&&!cur){g.fillStyle='#8f8a9c';g.textAlign='center';g.font='600 24px "Microsoft YaHei",sans-serif';g.fillText('在虚线中间画出一条能走的路',W/2,200);g.font='18px "Microsoft YaHei",sans-serif';g.fillText('落笔才开始计时，掉到纸外面就会倒下',W/2,232)}
+  }
+  g.drawImage(layer,0,0,W,H);
+  if(phase==='run'&&ghost.length&&(deaths>=3||runTime>20)){
+    const p=ghost[Math.floor(now*60)%(ghost.length+40)];if(p){g.globalAlpha=.35;guy(p[0],p[1],PC[author()],{on:true,vx:99,face:p[2]});g.globalAlpha=1}
+    g.fillStyle='#6d687a';g.textAlign='center';g.font='16px "Microsoft YaHei",sans-serif';g.fillText('半透明的是作者的走法',W/2,28)}
+  if(!dead&&pl)guy(pl.x,pl.y,PC[phase==='title'?0:who()],pl);
+  for(const b of bits){g.globalAlpha=Math.max(0,b.t/.8);g.fillStyle=b.c;g.fillRect(b.x-4,b.y-4,8,8)}g.globalAlpha=1;
+}
+let last=performance.now(),acc=0;const DT=1/120;let tick=0;
+function frame(n){
+  const dt=Math.min(.05,(n-last)/1000);last=n;now+=dt;
+  if(armed&&active()&&(phase==='draw'||playing())){
+    clock-=dt;if(phase==='run')runTime+=dt;
+    if(clock<=0){clock=0;
+      if(phase==='draw'){endStroke();down=false;setPhase('test')}
+      else if(phase==='test'){fixed=true;ghost=[];strokes=strokes.filter(s=>s.c!==2);setPhase('handoff')}
+      else result(false)}
+  }
+  if(playing()){
+    acc+=dt;while(acc>=DT&&playing()){acc-=DT;
+      if(dead){dead-=DT;if(dead<=0){dead=0;spawn()}}
+      else{step(DT);if(phase==='test'&&++tick%2===0&&!dead)rec.push([pl.x,pl.y,pl.face])}}
+  }
+  for(const b of bits){b.t-=dt;b.vy+=700*dt;b.x+=b.vx*dt;b.y+=b.vy*dt}bits=bits.filter(b=>b.t>0);
+  sync(dt);hud();draw();requestAnimationFrame(frame);
+}
+/* ---------- 联机：行动的一方负责计算，把画面状态发给旁观的一方 ---------- */
+const PRE='nihuawozou-v1-';                       // 公共牵线服务器上的房间名前缀
+let peer=null,conn=null,lastSeen=0,acc2=0,aim=null,joinTimer=0;
+const send=m=>{if(online()&&conn?.open)conn.send(m)};
+const pack=a=>a.map(s=>({c:s.c,p:s.p.map(q=>[Math.round(q[0]),Math.round(q[1])])}));
+// 对方发来的东西一律当作不可信数据：只收数字，并限制范围和数量
+const num=(v,a,b)=>Number.isFinite(v)?Math.min(b,Math.max(a,v)):a;
+const unpack=a=>(Array.isArray(a)?a:[]).slice(0,400).filter(s=>s&&[1,2,3].includes(s.c)&&Array.isArray(s.p)&&s.p.length)
+  .map(s=>({c:s.c,len:0,p:s.p.slice(0,800).map(q=>[num(q?.[0],L,R),num(q?.[1],0,H)])}));
+function sync(dt){
+  if(!online())return;
+  if(!active()){if(aim&&pl){const far=Math.hypot(aim.x-pl.x,aim.y-pl.y)>90,k=far?1:Math.min(1,dt*22);pl.x+=(aim.x-pl.x)*k;pl.y+=(aim.y-pl.y)*k}return}
+  acc2+=dt;if(acc2<(phase==='draw'?.1:.033))return;acc2=0;
+  if(phase==='draw')send({t:'ink',clock,s:pack(cur?[...strokes,cur]:strokes)});
+  else if(playing())send({t:'pos',x:pl.x,y:pl.y,vx:pl.vx,f:pl.face,on:pl.on,sq:pl.sq,clock,runTime,deaths,dead:dead>0});
+}
+function receive(m){
+  lastSeen=Date.now();if(!m||typeof m!=='object')return;
+  const theirs=online()&&!active();
+  if(m.t==='full')return lobby('这个房间已经有两个人了。');
+  if(m.t==='go'&&me===1&&phase==='title')return again();
+  if(m.t==='again'&&(phase==='end'||phase==='result'&&turn===3))return again();
+  if(m.t==='phase'&&['draw','test','handoff','run'].includes(m.p)){
+    // 只接受合理的下一步，而且必须由该行动的一方发出
+    const nt=num(m.turn,0,3)|0,next={draw:['test'],test:['draw','handoff'],handoff:['run'],result:['draw']}[phase]||[];
+    if(!next.includes(m.p)||nt!==(phase==='result'?turn+1:turn))return;
+    if(phase==='result'?runner()!==1-me:!theirs)return;
+    turn=nt;fixed=m.fixed===true;clock=num(m.clock,0,60);testLeft=num(m.testLeft,0,TTEST);strokes=unpack(m.strokes);aim=null;
+    if(m.p==='handoff')ghost=(Array.isArray(m.ghost)?m.ghost:[]).slice(0,2400).map(q=>[num(q?.[0],0,W),num(q?.[1],-H,H),q?.[2]===-1?-1:1]);
+    if(m.p==='draw'&&phase==='result')ghost=[];
+    $('card').hidden=true;return setPhase(m.p,true);
+  }
+  if(!theirs)return;
+  if(m.t==='ink'&&phase==='draw'){strokes=unpack(m.s);clock=num(m.clock,0,60);build()}
+  if(m.t==='pos'&&(phase==='test'||phase==='run')){
+    aim={x:num(m.x,0,W),y:num(m.y,-H*3,H+60)};pl.vx=num(m.vx,-900,900);pl.face=m.f===-1?-1:1;pl.on=m.on===true;pl.sq=num(m.sq,-.5,.5);
+    clock=num(m.clock,0,60);runTime=num(m.runTime,0,TRUN);const d=num(m.deaths,0,999)|0;
+    if(d>deaths){burst(aim.x+11,Math.min(H-10,aim.y+15),[PC[who()],'#1c1a24']);beep(260,60,.25,'sawtooth')}
+    deaths=d;dead=m.dead===true?1:0;$('msg').textContent=msg();
+  }
+  if(m.t==='result'&&phase==='run'){deaths=num(m.deaths,0,999)|0;runTime=num(m.runTime,0,TRUN);dead=0;result(m.ok===true,true)}
+}
+function hook(c){conn=c;lastSeen=Date.now();c.on('data',receive);c.on('close',()=>{if(conn===c)lost()});c.on('error',()=>{if(conn===c)lost()})}
+function lost(){if(!online())return;hangup();phase='title';$('msg').textContent='';$('tools').hidden=$('play').hidden=true;
+  card('<h2>对方断开了</h2><p>可能是关了页面，或者网络断了。</p>','回到大厅',()=>lobby())}
+function hangup(){clearTimeout(joinTimer);const c=conn,p=peer;conn=peer=null;me=null;try{c?.close()}catch{}try{p?.destroy()}catch{}}
+setInterval(()=>{if(!online()||!conn)return;send({t:'ping'});if(Date.now()-lastSeen>12000)lost()},2000);
+addEventListener('pagehide',()=>hangup());
+
+const LIB=['https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js','https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js'];
+async function lib(){for(const u of LIB){if(self.Peer)return true;await new Promise(done=>{const e=document.createElement('script');e.src=u;e.onload=e.onerror=done;document.head.append(e)})}return !!self.Peer}
+const WHY={'peer-unavailable':'没有这个房间。检查一下房间号，或者让对方重新创建。','browser-incompatible':'这个浏览器不支持联机，换 Chrome、Edge 或 Safari 试试。'};
+const oops=e=>lobby(WHY[e?.type]||'连不上联机服务器，检查网络后再试一次。');
+const busy=t=>{$('card').innerHTML=`<div><h2>${t}</h2><button id="cancel">取消</button></div>`;$('card').hidden=false;$('cancel').onclick=()=>lobby()};
+
+async function host(tries=0){
+  busy('正在开房间');if(!await lib())return oops();
+  if(!$('cancel'))return;                         // 等待时点了取消
+  const code=String(100000+crypto.getRandomValues(new Uint32Array(1))[0]%900000),p=peer=new Peer(PRE+code);
+  p.on('open',()=>{if(peer!==p)return;
+    const link=location.href.split('#')[0]+'#'+code;
+    $('card').innerHTML=`<div><p>把房间号告诉对方</p><div id="code">${code}</div><p id="tip">对方进来就自动开始，别关这个页面。</p><div class="row"><button class="go" id="copy">复制邀请链接</button><button id="cancel">取消</button></div></div>`;
+    $('cancel').onclick=()=>lobby();
+    $('copy').onclick=()=>{const ok=()=>$('tip').textContent='已复制，发给对方就行。',no=()=>$('tip').textContent='复制不了，直接把房间号发给对方吧。';
+      navigator.clipboard?navigator.clipboard.writeText(link).then(ok,no):no()}});
+  p.on('connection',c=>c.on('open',()=>{
+    if(peer!==p||conn){c.send({t:'full'});setTimeout(()=>c.close(),500);return}
+    hook(c);me=0;phase='title';send({t:'go'});again()}));
+  p.on('error',e=>{if(peer!==p)return;if(e.type==='unavailable-id'&&tries<4){peer=null;p.destroy();return host(tries+1)}
+    if(!conn)oops(e)});                           // 已经连上后，牵线服务器断开不影响游戏
+}
+async function join(code){
+  if(!/^\d{6}$/.test(code))return lobby('房间号是 6 位数字。');
+  busy('正在进入房间');if(!await lib())return oops();
+  if(!$('cancel'))return;
+  const p=peer=new Peer();
+  joinTimer=setTimeout(()=>{if(peer===p&&!conn)lobby('连不上对方。两边换个网络试试，比如都用手机流量。')},20000);
+  p.on('open',()=>{if(peer!==p)return;const c=p.connect(PRE+code,{reliable:true,serialization:'json'});
+    c.on('open',()=>{if(peer!==p)return;clearTimeout(joinTimer);me=1;phase='title';hook(c)})});
+  p.on('error',e=>{if(peer===p&&!conn)oops(e)});
+}
+
+/* ---------- 大厅：背景放一张示例关卡 ---------- */
+const curve=(c,x0,x1,f)=>({c,len:0,p:Array.from({length:40},(_,i)=>{const x=x0+(x1-x0)*i/39;return[x,f(x)]})});
+function lobby(err=''){
+  hangup();phase='title';turn=0;score=[0,0];fixed=false;cur=null;dead=0;deaths=0;ghost=[];aim=null;
+  $('tools').hidden=$('play').hidden=true;$('msg').textContent='';document.body.classList.remove('b');cv.className='';
+  strokes=[curve(1,155,330,x=>405+Math.sin(x/24)*16),curve(1,410,600,x=>390-Math.sin((x-410)/60.5)*70),curve(2,480,530,()=>306),curve(3,640,690,()=>470),curve(1,730,805,()=>390)];
+  spawn();build();hud();
+  $('card').innerHTML=`<div><h2>你画我走</h2><p>一人画关卡，另一人来闯。<b>画的人必须自己先过关</b>。对方倒下 2～4 次再通过，画的人得分最高。</p><p id="err" role="alert"></p>
+    <div class="row"><button class="go" id="host">创建房间</button><button id="local" style="background:#ece6d6">同一台设备玩</button></div>
+    <form class="row" id="jf" style="margin:0"><input id="room" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="房间号" aria-label="房间号"><button class="go">加入</button></form></div>`;
+  $('card').hidden=false;$('err').textContent=err;
+  const h=location.hash.slice(1);if(/^\d{6}$/.test(h))$('room').value=h;
+  $('host').onclick=()=>host();$('local').onclick=()=>again();
+  $('jf').onsubmit=e=>{e.preventDefault();join($('room').value.trim())};
+}
+lobby();
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
